@@ -4,47 +4,67 @@ on:
   schedule:
     # Run at 7:00 AM JST (22:00 UTC previous day) every day
     - cron: '0 22 * * *'
-  workflow_dispatch:  # Allow manual trigger
+  workflow_dispatch:
+    inputs:
+      auth_only:
+        description: "Check AWS identity only (no Bedrock or Slack)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   notify:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          role-session-name: paperwatch-${{ github.run_id }}
+
+      - name: Check AWS identity
+        run: aws sts get-caller-identity --query Arn --output text
+
       - name: Checkout repository
+        if: github.event_name == 'schedule' || !inputs.auth_only
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: github.event_name == 'schedule' || !inputs.auth_only
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
       - name: Install dependencies
+        if: github.event_name == 'schedule' || !inputs.auth_only
         run: |
           python -m pip install --upgrade pip
           pip install --no-cache-dir -r requirements.txt
 
       - name: Create config from secret
+        env:
+          CONFIG_YAML: ${{ secrets.CONFIG_YAML }}
+        if: github.event_name == 'schedule' || !inputs.auth_only
         run: |
           mkdir -p config
-          echo "${{ secrets.CONFIG_YAML }}" > config/config.yaml
+          printf '%s\n' "$CONFIG_YAML" > config/config.yaml
 
       - name: Run paper notification
+        if: github.event_name == 'schedule' || !inputs.auth_only
         env:
-          USE_BEDROCK: ${{ secrets.USE_BEDROCK }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.AWS_REGION }}
+          USE_BEDROCK: "1"
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           PUBMED_API_KEY: ${{ secrets.PUBMED_API_KEY }}  # Optional
         run: |
           python -m src.main
 
       - name: Commit notification history
+        if: github.event_name == 'schedule' || !inputs.auth_only
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -58,3 +78,4 @@ jobs:
         if: failure()
         run: |
           echo "Paper notification failed. Check the logs for details."
+
